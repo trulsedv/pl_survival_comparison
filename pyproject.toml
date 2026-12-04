@@ -1,0 +1,20 @@
+[project]
+name = "pl-survival-comparison"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "Truls Edvardsen Aarønes", email = "github.elude602@passmail.net" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "matplotlib>=3.11.2",
+    "pandas>=3.1.2",
+]
+
+[project.scripts]
+pl-survival-comparison = "pl_survival_comparison:main"
+
+[build-system]
+requires = ["uv_build>=0.12.23,<0.13.0"]
+build-backend = "uv_build"

@@ -24,18 +24,14 @@ def main() -> None:
         0,
         0,
         0,
-    ]  # Man Utd 2026-27, points per game
+    ]  # points per game
     team_label = "Man Utd 2026-27"
-    first_season, last_season = "1995-96", "2025-26"
-    output = "Man Utd survival comparison.png"
+    output = f"{team_label} survival comparison after {len(team_points)} games.png"
 
-    matches = load_matches(first_season, last_season)
-    if not matches:
-        print("No matching Premier League match data found.")
-        return
+    matches, first_season, last_season = load_matches()
     df = running_totals(matches)
     df = mark_relegated(df)
-    survived, went_down, at_or_below = pick_groups(df, team_points)
+    groups = pick_groups(df, team_points)
     settings = {
         "team_label": team_label,
         "first_season": first_season,
@@ -43,9 +39,7 @@ def main() -> None:
         "output": output,
     }
     plot(
-        survived,
-        went_down,
-        at_or_below,
+        groups,
         team_points,
         settings,
     )
@@ -54,7 +48,8 @@ def main() -> None:
 type Match = tuple[str, str, str, str, int, int]
 
 
-def load_matches(first_season: str, last_season: str) -> list[Match]:
+def load_matches() -> tuple[list[Match], str, str]:
+    first_season, last_season = "1995-96", "2025-26"
     matches: list[Match] = []
     for f in pathlib.Path("england").glob("*/*/eng.1.csv"):  # footballcsv: used up to 2009-10
         season = f.parent.name
@@ -71,7 +66,7 @@ def load_matches(first_season: str, last_season: str) -> list[Match]:
                 score = m["score"]
                 hg, ag = score["ft"] if isinstance(score, dict) else score  # some 0-0 games are stored as a bare [0, 0]
                 matches.append((season, m["date"], m["team1"], m["team2"], int(hg), int(ag)))
-    return matches
+    return matches, first_season, last_season
 
 
 def running_totals(matches: list[Match]) -> pd.DataFrame:
@@ -92,15 +87,14 @@ def running_totals(matches: list[Match]) -> pd.DataFrame:
 
     rows: list[tuple[str, object, str, int, int]] = []
     for season, date, home, away, hg, ag in matches:
+        match_date = pd.to_datetime(date)
         rows.extend(
             (
-                (season, pd.to_datetime(date), home, hg, ag),
-                (season, pd.to_datetime(date), away, ag, hg),
+                (season, match_date, home, hg, ag),
+                (season, match_date, away, ag, hg),
             ),
         )
     df = pd.DataFrame(rows, columns=["season", "date", "team", "gf", "ga"])
-    df["gf"] = pd.to_numeric(df["gf"], errors="raise")
-    df["ga"] = pd.to_numeric(df["ga"], errors="raise")
     df["won"] = 3 * (df.gf > df.ga) + 1 * (df.gf == df.ga)
 
     df = df.sort_values("date")
@@ -125,30 +119,31 @@ def mark_relegated(df: pd.DataFrame) -> pd.DataFrame:
 def pick_groups(
     df: pd.DataFrame,
     team_points: list[int],
-) -> tuple[pd.DataFrame, pd.DataFrame, int]:
+) -> tuple[pd.DataFrame, pd.DataFrame, int, int]:
     at_n = df[df.game == len(team_points)]
-    survived = at_n[~at_n.relegated & (at_n.points <= sum(team_points))]
-    went_down = at_n[at_n.relegated & (at_n.points > sum(team_points))]
-    at_or_below = (at_n.points <= sum(team_points)).sum()
+    points = sum(team_points)
+    survived = at_n[~at_n.relegated & (at_n.points <= points)]
+    went_down = at_n[at_n.relegated & (at_n.points > points)]
+    at_or_below = (at_n.points <= points).sum()
+    above = (at_n.points > points).sum()
 
     keys = ["season", "team"]
     return (
         df.merge(survived[keys], on=keys),
         df.merge(went_down[keys], on=keys),
         at_or_below,
+        above,
     )
 
 
 def plot(
-    survived: pd.DataFrame,
-    went_down: pd.DataFrame,
-    at_or_below: int,
+    groups: tuple[pd.DataFrame, pd.DataFrame, int, int],
     team_points: list[int],
     settings: dict[str, str],
 ) -> None:
+    survived, went_down, at_or_below, above = groups
     n, pts = len(team_points), sum(team_points)
     final_game_count = 38
-    team_label = settings["team_label"]
     fig, ax = plt.subplots(figsize=(12, 7))
 
     for group, color, name, text in [
@@ -182,12 +177,10 @@ def plot(
                 alpha=0.25,
                 label=label,
             )
-        teams = len(group[group.game == final_game_count])
-        middle = (band["min"].iloc[-1] + band["max"].iloc[-1]) / 2
         ax.text(
             38.5,
-            middle,
-            f"{teams} teams\n{text}",
+            (band["min"].iloc[-1] + band["max"].iloc[-1]) / 2,
+            f"{len(group[group.game == final_game_count])} teams\n{text}",
             color=color,
             va="center",
             weight="bold",
@@ -197,38 +190,38 @@ def plot(
     ax.text(
         n + 0.5,
         pts - 2,
-        f"{team_label}: {pts} pts after {n}",
+        f"{settings['team_label']}: {pts} pts after {n}",
         color="#DA291C",
         weight="bold",
     )
     n_survived = len(survived[survived.game == final_game_count])
-    survival_percentage = n_survived / at_or_below if at_or_below else 0
+    n_went_down = len(went_down[went_down.game == final_game_count])
+    survived_percentage = f"{n_survived / at_or_below:.0%}" if at_or_below else "- %"
+    went_down_percentage = f"{n_went_down / above:.0%}" if above else "- %"
     ax.text(
-        n + 0.5,
-        pts - 5,
-        f"Of {at_or_below} teams with ≤{pts} pts after {n} games,\n{n_survived} survived ({survival_percentage:.0%})",
+        0.98,
+        0.02,
+        f"{n_survived} of {at_or_below} teams with ≤{pts} pts after {n} games survived "
+        f"({survived_percentage})\n"
+        f"{n_went_down} of {above} teams with "
+        f">{pts} pts after {n} games went down "
+        f"({went_down_percentage})",
+        transform=ax.transAxes,
         color="#333",
-        va="top",
+        ha="right",
+        va="bottom",
+        fontsize=9,
     )
-    ax.axvline(n, color="#ccc", ls="--", lw=1)
     ax.set_xlim(0, 38)  # 38 games per season
     ax.set_xlabel("Games played")
     ax.set_ylabel("Points")
     ax.set_title(
-        f"Man Utd vs. survivors and relegated teams (PL {settings['first_season']} to {settings['last_season']})",
+        f"{settings['team_label']} vs. survivors and relegated teams (PL {settings['first_season']} to {settings['last_season']})",
         loc="left",
     )
     ax.spines[["top", "right"]].set_visible(False)
     ax.grid(axis="y", color="#eee")
     ax.legend(loc="upper left", fontsize=9, frameon=False)
-    fig.text(
-        0.01,
-        -0.03,
-        f"Both groups are selected on points after game {n}, so they are narrow there by construction. "
-        "The dip in the green band at game 13 is Everton's 10-point deduction (2023-24).",
-        fontsize=8,
-        color="#666",
-    )
     fig.savefig(settings["output"], dpi=200, bbox_inches="tight")
 
 

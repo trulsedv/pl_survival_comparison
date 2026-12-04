@@ -1,6 +1,10 @@
 import json
 import pathlib
 
+import matplotlib as mpl
+
+mpl.use("Agg")
+
 import matplotlib.pyplot as plt
 import pandas as pd
 
@@ -126,7 +130,6 @@ def pick_groups(
     survived = at_n[~at_n.relegated & (at_n.points <= sum(team_points))]
     went_down = at_n[at_n.relegated & (at_n.points > sum(team_points))]
     at_or_below = (at_n.points <= sum(team_points)).sum()
-    print(len(survived), "of", at_or_below, "survived,", len(went_down), "relegated")
 
     keys = ["season", "team"]
     return (
@@ -203,8 +206,7 @@ def plot(
     ax.text(
         n + 0.5,
         pts - 5,
-        f"Of {at_or_below} teams with ≤{pts} pts after {n} games,\n"
-        f"{n_survived} survived ({survival_percentage:.0%})",
+        f"Of {at_or_below} teams with ≤{pts} pts after {n} games,\n{n_survived} survived ({survival_percentage:.0%})",
         color="#333",
         va="top",
     )
@@ -213,8 +215,7 @@ def plot(
     ax.set_xlabel("Games played")
     ax.set_ylabel("Points")
     ax.set_title(
-        f"Man Utd vs. survivors and relegated teams "
-        f"(PL {settings['first_season']} to {settings['last_season']})",
+        f"Man Utd vs. survivors and relegated teams (PL {settings['first_season']} to {settings['last_season']})",
         loc="left",
     )
     ax.spines[["top", "right"]].set_visible(False)

@@ -20,3 +20,8 @@ uv run pl-survival-comparison
 
 To update it, edit `team_points`, `team_label`, and `top_finish` in `main()`.
 Output: `<team label> comparison for top <N> finishes after <games> games.png`.
+
+## Window comparison
+
+`uv run pl-window-comparison` plots only the teams within ±`window` points of the team after the same number
+of games: green if they finished in the top N, grey if not. Settings are in `main()` in `window.py`.

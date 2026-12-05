@@ -7,30 +7,22 @@ mpl.use("Agg")
 
 import matplotlib.pyplot as plt
 import pandas as pd
+from matplotlib.transforms import Bbox
 
 
 def main() -> None:
-    team_points = [
-        0,
-        3,
-        1,
-        0,
-        1,
-        1,
-        1,
-        0,
-        0,
-        1,
-        0,
-        0,
-        0,
-    ]  # points per game
-    team_label = "Man Utd 2026-27"
-    output = f"{team_label} survival comparison after {len(team_points)} games.png"
+    # team_label = "Man Utd 2026-27"
+    # team_points = [0, 3, 1, 0, 1, 1, 1, 0, 0, 1, 0, 0, 0]
+    team_label = "Chelsea 2026-27"
+    team_points = [3, 3, 0, 1, 0, 3, 3, 0, 3, 0, 0, 0, 3, 3]
+    top_finish = 5
+
+    output = f"{team_label} comparison for top {top_finish} finishes after {len(team_points)} games.png"
 
     matches, first_season, last_season = load_matches()
+
     df = running_totals(matches)
-    df = mark_relegated(df)
+    df = mark_top_n(df, top_finish)
     groups = pick_groups(df, team_points)
     settings = {
         "team_label": team_label,
@@ -42,6 +34,7 @@ def main() -> None:
         groups,
         team_points,
         settings,
+        top_finish,
     )
 
 
@@ -51,13 +44,17 @@ type Match = tuple[str, str, str, str, int, int]
 def load_matches() -> tuple[list[Match], str, str]:
     first_season, last_season = "1995-96", "2025-26"
     matches: list[Match] = []
-    for f in pathlib.Path("england").glob("*/*/eng.1.csv"):  # footballcsv: used up to 2009-10
+
+    # footballcsv: used up to 2009-10
+    for f in pathlib.Path("england").glob("*/*/eng.1.csv"):
         season = f.parent.name
         if first_season <= season <= min(last_season, "2009-10"):
             for _, r in pd.read_csv(f).iterrows():
                 hg, ag = r["FT"].split("-")
                 matches.append((season, r["Date"], r["Team 1"], r["Team 2"], int(hg), int(ag)))
-    for f in pathlib.Path("football.json").glob("*/en.1.json"):  # football.json: used from 2010-11
+
+    # football.json: used from 2010-11
+    for f in pathlib.Path("football.json").glob("*/en.1.json"):
         season = f.parent.name
         if max(first_season, "2010-11") <= season <= last_season:
             with pathlib.Path(f).open(encoding="utf-8") as json_file:
@@ -66,6 +63,7 @@ def load_matches() -> tuple[list[Match], str, str]:
                 score = m["score"]
                 hg, ag = score["ft"] if isinstance(score, dict) else score  # some 0-0 games are stored as a bare [0, 0]
                 matches.append((season, m["date"], m["team1"], m["team2"], int(hg), int(ag)))
+
     return matches, first_season, last_season
 
 
@@ -85,6 +83,7 @@ def running_totals(matches: list[Match]) -> pd.DataFrame:
         ("2023-24", "Nottingham Forest FC", "2024-03-18", 4),
     ]
 
+    # Convert matches into list (then dataframe) of results for each team (home and away)
     rows: list[tuple[str, object, str, int, int]] = []
     for season, date, home, away, hg, ag in matches:
         match_date = pd.to_datetime(date)
@@ -95,67 +94,85 @@ def running_totals(matches: list[Match]) -> pd.DataFrame:
             ),
         )
     df = pd.DataFrame(rows, columns=["season", "date", "team", "gf", "ga"])
-    df["won"] = 3 * (df.gf > df.ga) + 1 * (df.gf == df.ga)
+
+    df["points"] = 3 * (df.gf > df.ga) + 1 * (df.gf == df.ga)
 
     df = df.sort_values("date")
     g = df.groupby(["season", "team"])
     df["game"] = g.cumcount() + 1
-    df["points"] = g.won.cumsum()
-    df["gd"] = g.gf.cumsum() - g.ga.cumsum()
+    df["cum_points"] = g.points.cumsum()
+    df["cum_gd"] = g.gf.cumsum() - g.ga.cumsum()
+    df["cum_gf"] = g.gf.cumsum()
     for season, team, date, pts in deductions:
-        df.loc[(df.season == season) & (df.team == team) & (df.date >= date), "points"] -= pts
+        df.loc[(df.season == season) & (df.team == team) & (df.date >= date), "cum_points"] -= pts
     return df
 
 
-def mark_relegated(df: pd.DataFrame) -> pd.DataFrame:
+def mark_top_n(df: pd.DataFrame, n: int) -> pd.DataFrame:
     final_game_count = 38
-    final = df[df.game == final_game_count].sort_values(["points", "gd"])  # 38 games per season
-    relegated = final.groupby("season").head(3)[["season", "team"]]
-    df = df.merge(relegated, on=["season", "team"], how="left", indicator=True)
-    df["relegated"] = df["_merge"] == "both"
+    final = df[df.game == final_game_count].sort_values(["cum_points", "cum_gd", "cum_gf"])
+
+    top_n_finish = final.groupby("season").tail(n)[["season", "team"]]
+    df = df.merge(top_n_finish, on=["season", "team"], how="left", indicator=True)
+    df["top_n_finish"] = df["_merge"] == "both"
     return df.drop(columns="_merge")
 
 
 def pick_groups(
     df: pd.DataFrame,
     team_points: list[int],
-) -> tuple[pd.DataFrame, pd.DataFrame, int, int]:
-    at_n = df[df.game == len(team_points)]
-    points = sum(team_points)
-    survived = at_n[~at_n.relegated & (at_n.points <= points)]
-    went_down = at_n[at_n.relegated & (at_n.points > points)]
-    at_or_below = (at_n.points <= points).sum()
-    above = (at_n.points > points).sum()
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    m, points = len(team_points), sum(team_points)
 
-    keys = ["season", "team"]
-    return (
-        df.merge(survived[keys], on=keys),
-        df.merge(went_down[keys], on=keys),
-        at_or_below,
-        above,
+    # Each team's points after game m, copied onto all its rows
+    after_m = df[df.game == m][["season", "team", "cum_points"]]
+    df = df.merge(after_m.rename(columns={"cum_points": "points_after_m"}), on=["season", "team"])
+
+    top_n_finishers = df[df.top_n_finish & (df.points_after_m <= points)]
+    not_top_n_finishers = df[~df.top_n_finish & (df.points_after_m > points)]
+
+    at_m = df[df.game == m]
+    table = pd.crosstab(
+        at_m.points_after_m <= points,
+        at_m.top_n_finish,
+        margins=True,
+        margins_name="Total",
     )
+    return top_n_finishers, not_top_n_finishers, table
 
 
 def plot(
-    groups: tuple[pd.DataFrame, pd.DataFrame, int, int],
+    groups: tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame],
     team_points: list[int],
     settings: dict[str, str],
+    top_finish: int,
 ) -> None:
-    survived, went_down, at_or_below, above = groups
+    top_n_finishers, not_top_n_finishers, table = groups
     n, pts = len(team_points), sum(team_points)
     final_game_count = 38
     fig, ax = plt.subplots(figsize=(12, 7))
 
     for group, color, name, text in [
-        (survived, "#2ca02c", "Survived", f"Survived with ≤{pts} pts\nafter {n} games"),
         (
-            went_down,
+            top_n_finishers,
+            "#2ca02c",
+            f"Top {top_finish} finishers",
+            (
+                f"The {len(top_n_finishers[top_n_finishers.game == final_game_count])} teams that finished"
+                f"\nin the top {top_finish} with ≤{pts} pts\nafter {n} games"
+            ),
+        ),
+        (
+            not_top_n_finishers,
             "#7f7f7f",
-            "Relegated",
-            f"Relegated with >{pts} pts\nafter {n} games",
+            f"Outside top {top_finish} finishers",
+            (
+                f"The {len(not_top_n_finishers[not_top_n_finishers.game == final_game_count])} teams that finished"
+                f"\noutside top {top_finish} with >{pts} pts\nafter {n} games"
+            ),
         ),
     ]:
-        band = group.groupby("game").points.agg(["min", "max"])
+        band = group.groupby("game").cum_points.agg(["min", "max"])
         if band.empty:
             continue
         ax.fill_between(
@@ -171,7 +188,7 @@ def plot(
             label = f"{name}: each thin line is one team's season" if i == 0 else None  # legend entry once per group
             ax.plot(
                 [0, *t.game],
-                [0, *t.points],
+                [0, *t.cum_points],
                 color=color,
                 lw=0.8,
                 alpha=0.25,
@@ -180,7 +197,7 @@ def plot(
         ax.text(
             38.5,
             (band["min"].iloc[-1] + band["max"].iloc[-1]) / 2,
-            f"{len(group[group.game == final_game_count])} teams\n{text}",
+            f"{text}",
             color=color,
             va="center",
             weight="bold",
@@ -194,34 +211,21 @@ def plot(
         color="#DA291C",
         weight="bold",
     )
-    n_survived = len(survived[survived.game == final_game_count])
-    n_went_down = len(went_down[went_down.game == final_game_count])
-    survived_percentage = f"{n_survived / at_or_below:.0%}" if at_or_below else "- %"
-    went_down_percentage = f"{n_went_down / above:.0%}" if above else "- %"
-    ax.text(
-        0.98,
-        0.02,
-        f"{n_survived} of {at_or_below} teams with ≤{pts} pts after {n} games survived "
-        f"({survived_percentage})\n"
-        f"{n_went_down} of {above} teams with "
-        f">{pts} pts after {n} games went down "
-        f"({went_down_percentage})",
-        transform=ax.transAxes,
-        color="#333",
-        ha="right",
-        va="bottom",
-        fontsize=9,
+    table = table[[True, False, "Total"]]
+    tbl = ax.table(
+        cellText=table.astype(str).to_numpy().tolist(),
+        rowLabels=[f">{pts} pts after {n}", f"≤{pts} pts after {n}", "Total"],
+        colLabels=[f"Top {top_finish}", "Not", "Total"],
+        bbox=Bbox.from_bounds(1.1, 0.02, 0.12, 0.12),  # narrower: 0.22 → 0.12
     )
+    tbl.auto_set_font_size(value=False)
+    tbl.set_fontsize(7)
+    tbl.auto_set_column_width(-1)  # fit the row-label column to its text
     ax.set_xlim(0, 38)  # 38 games per season
     ax.set_xlabel("Games played")
     ax.set_ylabel("Points")
-    ax.set_title(
-        f"{settings['team_label']} vs. survivors and relegated teams (PL {settings['first_season']} to {settings['last_season']})",
-        loc="left",
-    )
     ax.spines[["top", "right"]].set_visible(False)
     ax.grid(axis="y", color="#eee")
-    ax.legend(loc="upper left", fontsize=9, frameon=False)
     fig.savefig(settings["output"], dpi=200, bbox_inches="tight")
 
 
